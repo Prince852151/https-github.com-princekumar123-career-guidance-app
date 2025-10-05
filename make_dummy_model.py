@@ -14,6 +14,6 @@ model_dict = {
     "accuracy": 0.5
 }
 
-# File save
-joblib.dump(model_dict, "career_model_complete.pkl", "trained_career_model.pkl")
-print("✅ Wrote career_model_complete.pkl (dummy model in correct format)")
+# Correct save: write to trained_career_model.pkl
+joblib.dump(model_dict, "trained_career_model.pkl")
+print("✅ Wrote trained_career_model.pkl (dummy model in correct format)")

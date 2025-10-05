@@ -2,7 +2,16 @@
 import os, pickle, traceback
 
 p = "trained_career_model.pkl"
-print("ABS:", os.path.abspath(p), "EXISTS:", os.path.exists(p), "SIZE:", os.path.getsize(p))
+print("ABS:", os.path.abspath(p), "EXISTS:", os.path.exists(p))
+if os.path.exists(p):
+    try:
+        print("SIZE:", os.path.getsize(p))
+    except Exception as e:
+        print("SIZE ERR:", e)
+else:
+    print("File does not exist; aborting pickle test.")
+    raise SystemExit(1)
+
 try:
     with open(p, "rb") as f:
         head = f.read(32)
