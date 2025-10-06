@@ -11,3 +11,4 @@ pytz==2025.7
 cycler==0.11.0
 kiwisolver==1.4.5
 fonttools==4.43.1
+flask==2.3.3
