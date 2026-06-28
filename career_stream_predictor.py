@@ -1,7 +1,7 @@
 """
-Enhanced Career Stream Analyzer — Full ML Integration with Manual Entry
+Enhanced Career Stream Analyzer — Streamlit App (Updated & Robust)
 Author: Generated for Prince Kumar
-Version: 2.2 (Added Aptitude & Interest-Based Course Suggestion)
+Version: 2.2.2 (Full merge: aptitude, course mapping, colleges, ML + Flask companion ready)
 """
 
 import streamlit as st
@@ -14,12 +14,16 @@ import random
 import matplotlib.pyplot as plt
 import warnings
 import os
-from pathlib import Path
 import traceback
+import requests
+import pdfplumber
+import re
+import zipfile
 
 warnings.filterwarnings('ignore')
 
-# ------------------ Basic helpers and safe rerun ------------------
+# ------------------ Helpers ------------------
+
 def safe_rerun():
     try:
         if hasattr(st, "rerun"):
@@ -37,21 +41,29 @@ def safe_rerun():
     except Exception:
         pass
 
+
+def first_valid(*vals):
+    for v in vals:
+        if not pd.isna(v):
+            return v
+    return np.nan
+
+
 # Initialize session state
 if 'analysis_done' not in st.session_state:
     st.session_state.analysis_done = False
 
 now = datetime.now().strftime('%Y%m%d_%H%M%S')
 
-# Page configuration
+# Page config
 st.set_page_config(
-    page_title="Career Stream Analyzer (ML)", 
+    page_title="Career Stream Analyzer (ML)",
     layout="wide",
     initial_sidebar_state="expanded"
 )
 
 st.title("🎓 Career Stream Analyzer with ML — Class 10 & Class 12")
-st.markdown("Upload marksheet (CSV/XLSX) or enter marks manually. Select 10th or 12th pass-out in the sidebar.")
+st.markdown("Upload marksheet (CSV/XLSX/PDF) or enter marks manually. Select 10th or 12th pass-out in the sidebar.")
 
 # -------------------- Load trained ML model --------------------
 MODEL_PATHS = ["trained_career_model.pkl", "career_model_complete.pkl"]
@@ -71,21 +83,19 @@ def load_ml_model():
                         'model': model_data,
                         'feature_names': ['Math', 'Physics', 'Chemistry', 'Biology', 'English', 'Computer', 'Commerce'],
                         'classes': getattr(model_data, 'classes_', ['Engineering', 'Medical', 'Computer Science', 'Commerce', 'Arts']),
-                        'accuracy': 0.85
+                        'accuracy': getattr(model_data, 'accuracy', 0.85)
                     }
                 model_loaded = True
-                st.sidebar.info(f"📁 Loaded model: {model_path}")
                 break
             except Exception as e:
-                st.sidebar.error(f"Error loading {model_path}: {e}")
+                # try next path
                 continue
     return model_info, model_loaded
 
 ml_model_info, model_loaded = load_ml_model()
-
 if model_loaded:
     st.sidebar.success(f"✅ ML model loaded (Accuracy: {ml_model_info.get('accuracy', 0.85):.2f})")
-    st.sidebar.info(f"🎯 Classes: {', '.join(ml_model_info['classes'])}")
+    st.sidebar.info(f"🎯 Classes: {', '.join(ml_model_info.get('classes', []))}")
 else:
     st.sidebar.warning("⚠️ ML model not available - using rule-based analysis")
     st.sidebar.info("💡 Run career_model_training.py to create the model")
@@ -98,8 +108,10 @@ COMMON_SUBJECTS = [
     'science', 'social', 'social science', 'hindi', 'history', 'geography', 'commerce'
 ]
 
+
 def normalize_col_name(name):
     return str(name).strip().lower().replace(' ', '').replace('_', '')
+
 
 def detect_subjects(columns):
     col_map = {}
@@ -113,59 +125,62 @@ def detect_subjects(columns):
                 break
     return col_map
 
+
 def safe_get_marks(row, col_map, key):
     col = col_map.get(key)
     if col is None:
         return np.nan
     try:
-        value = row[col]
+        value = row.get(col, np.nan)
         if pd.isna(value):
             return np.nan
         return float(value)
     except (ValueError, TypeError, KeyError):
         return np.nan
 
-# group averages (same as before)
+
 def compute_group_averages_12th(row, col_map):
     pcm_subjects = ['physics', 'chemistry', 'math', 'mathematics']
     pcm_vals = [safe_get_marks(row, col_map, subj) for subj in pcm_subjects]
-    pcm_vals = [v for v in pcm_vals if not np.isnan(v)]
+    pcm_vals = [v for v in pcm_vals if not pd.isna(v)]
     pcb_subjects = ['physics', 'chemistry', 'biology', 'bio']
     pcb_vals = [safe_get_marks(row, col_map, subj) for subj in pcb_subjects]
-    pcb_vals = [v for v in pcb_vals if not np.isnan(v)]
+    pcb_vals = [v for v in pcb_vals if not pd.isna(v)]
     commerce_subjects = ['accounts', 'accountancy', 'business', 'business studies', 'economics', 'eco', 'commerce']
     commerce_vals = [safe_get_marks(row, col_map, subj) for subj in commerce_subjects]
-    commerce_vals = [v for v in commerce_vals if not np.isnan(v)]
+    commerce_vals = [v for v in commerce_vals if not pd.isna(v)]
     math_cs_subjects = ['math', 'mathematics', 'computer', 'computer science', 'cs', 'informatics']
     math_cs_vals = [safe_get_marks(row, col_map, subj) for subj in math_cs_subjects]
-    math_cs_vals = [v for v in math_cs_vals if not np.isnan(v)]
+    math_cs_vals = [v for v in math_cs_vals if not pd.isna(v)]
     english_val = safe_get_marks(row, col_map, 'english')
     return {
-        'PCM_avg': np.mean(pcm_vals) if pcm_vals else np.nan,
-        'PCB_avg': np.mean(pcb_vals) if pcb_vals else np.nan,
-        'Commerce_avg': np.mean(commerce_vals) if commerce_vals else np.nan,
-        'Math_CS_avg': np.mean(math_cs_vals) if math_cs_vals else np.nan,
-        'English_avg': english_val if not np.isnan(english_val) else np.nan
+        'PCM_avg': float(np.mean(pcm_vals)) if pcm_vals else np.nan,
+        'PCB_avg': float(np.mean(pcb_vals)) if pcb_vals else np.nan,
+        'Commerce_avg': float(np.mean(commerce_vals)) if commerce_vals else np.nan,
+        'Math_CS_avg': float(np.mean(math_cs_vals)) if math_cs_vals else np.nan,
+        'English_avg': float(english_val) if not pd.isna(english_val) else np.nan
     }
 
+
 def compute_group_averages_10th(row, col_map):
-    math_val = safe_get_marks(row, col_map, 'math') or safe_get_marks(row, col_map, 'mathematics')
+    math_val = first_valid(safe_get_marks(row, col_map, 'math'), safe_get_marks(row, col_map, 'mathematics'))
     science_val = safe_get_marks(row, col_map, 'science')
     english_val = safe_get_marks(row, col_map, 'english')
-    social_val = safe_get_marks(row, col_map, 'social') or safe_get_marks(row, col_map, 'social science')
+    social_val = first_valid(safe_get_marks(row, col_map, 'social'), safe_get_marks(row, col_map, 'social science'))
     hindi_val = safe_get_marks(row, col_map, 'hindi')
-    science_vals = [v for v in [math_val, science_val] if not np.isnan(v)]
-    science_avg = np.mean(science_vals) if science_vals else np.nan
-    commerce_vals = [v for v in [math_val, social_val, english_val] if not np.isnan(v)]
-    commerce_avg = np.mean(commerce_vals) if commerce_vals else np.nan
-    arts_vals = [v for v in [english_val, social_val, hindi_val] if not np.isnan(v)]
-    arts_avg = np.mean(arts_vals) if arts_vals else np.nan
+    science_vals = [v for v in [math_val, science_val] if not pd.isna(v)]
+    science_avg = float(np.mean(science_vals)) if science_vals else np.nan
+    commerce_vals = [v for v in [math_val, social_val, english_val] if not pd.isna(v)]
+    commerce_avg = float(np.mean(commerce_vals)) if commerce_vals else np.nan
+    arts_vals = [v for v in [english_val, social_val, hindi_val] if not pd.isna(v)]
+    arts_avg = float(np.mean(arts_vals)) if arts_vals else np.nan
     return {
         'Science10_avg': science_avg,
         'Commerce10_avg': commerce_avg,
         'Arts10_avg': arts_avg,
-        'English10_avg': english_val if not np.isnan(english_val) else np.nan
+        'English10_avg': float(english_val) if not pd.isna(english_val) else np.nan
     }
+
 
 def get_performance_grade(score):
     if pd.isna(score):
@@ -183,7 +198,7 @@ def get_performance_grade(score):
     else:
         return "Needs Improvement (D)"
 
-# rule based suggestion (kept as before)
+
 def rule_based_suggestion(group_avgs, interests=None, level='12th'):
     suggestions = []
     reasons = []
@@ -193,32 +208,32 @@ def rule_based_suggestion(group_avgs, interests=None, level='12th'):
         comm = group_avgs.get('Commerce_avg', np.nan)
         mcs = group_avgs.get('Math_CS_avg', np.nan)
         eng = group_avgs.get('English_avg', np.nan)
-        if not np.isnan(pcm) and pcm >= 75:
+        if not pd.isna(pcm) and pcm >= 75:
             suggestions.append('Engineering (Mechanical/Civil/Electrical)')
             reasons.append(f'Strong PCM performance ({pcm:.1f}%)')
-        if not np.isnan(mcs) and mcs >= 75:
+        if not pd.isna(mcs) and mcs >= 75:
             suggestions.append('Computer Science & IT')
             reasons.append(f'Excellent Math+CS skills ({mcs:.1f}%)')
-        if not np.isnan(pcb) and pcb >= 75:
+        if not pd.isna(pcb) and pcb >= 75:
             suggestions.append('Medical & Life Sciences')
             reasons.append(f'Strong PCB foundation ({pcb:.1f}%)')
-        if not np.isnan(comm) and comm >= 70:
+        if not pd.isna(comm) and comm >= 70:
             suggestions.append('Commerce & Business Studies')
             reasons.append(f'Good commerce aptitude ({comm:.1f}%)')
-        if not np.isnan(eng) and eng >= 65:
+        if not pd.isna(eng) and eng >= 65:
             suggestions.append('Arts & Humanities')
             reasons.append(f'Strong language skills ({eng:.1f}%)')
     else:
         sci = group_avgs.get('Science10_avg', np.nan)
         comm = group_avgs.get('Commerce10_avg', np.nan)
         arts = group_avgs.get('Arts10_avg', np.nan)
-        if not np.isnan(sci) and sci >= 70:
+        if not pd.isna(sci) and sci >= 70:
             suggestions.append('Science Stream (PCM/PCB in 11th-12th)')
             reasons.append(f'Strong science foundation ({sci:.1f}%)')
-        if not np.isnan(comm) and comm >= 60:
+        if not pd.isna(comm) and comm >= 60:
             suggestions.append('Commerce Stream (11th-12th)')
             reasons.append(f'Good aptitude for commerce ({comm:.1f}%)')
-        if not np.isnan(arts) and arts >= 55:
+        if not pd.isna(arts) and arts >= 55:
             suggestions.append('Arts/Humanities Stream (11th-12th)')
             reasons.append(f'Suitable for humanities ({arts:.1f}%)')
     if interests:
@@ -230,17 +245,16 @@ def rule_based_suggestion(group_avgs, interests=None, level='12th'):
             'data': 'Data Science & Analytics'
         }
         for interest in interests:
-            if interest in interest_map:
-                career = interest_map[interest]
-                if not any(career.lower() in s.lower() for s in suggestions):
-                    suggestions.append(career)
-                    reasons.append(f'Based on {interest} interest')
+            career = interest_map.get(interest)
+            if career and not any(career.lower() in s.lower() for s in suggestions):
+                suggestions.append(career)
+                reasons.append(f'Based on {interest} interest')
     if not suggestions:
         suggestions = ['General Education Path - Consult Career Counselor']
         reasons = ['Multiple options available - professional guidance recommended']
     return suggestions, reasons
 
-# ML prediction (kept)
+
 def get_ml_prediction(row, col_map):
     if not model_loaded or ml_model_info is None:
         return None, None
@@ -249,34 +263,44 @@ def get_ml_prediction(row, col_map):
         feature_names = ml_model_info['feature_names']
         feature_values = []
         for feature in feature_names:
-            value = np.nan
-            if feature.lower() in ['math', 'mathematics']:
-                value = safe_get_marks(row, col_map, 'math') or safe_get_marks(row, col_map, 'mathematics')
-            elif feature.lower() == 'physics':
+            f = feature.lower()
+            if f in ['math', 'mathematics']:
+                value = first_valid(safe_get_marks(row, col_map, 'math'), safe_get_marks(row, col_map, 'mathematics'))
+            elif f == 'physics':
                 value = safe_get_marks(row, col_map, 'physics')
-            elif feature.lower() == 'chemistry':
+            elif f == 'chemistry':
                 value = safe_get_marks(row, col_map, 'chemistry')
-            elif feature.lower() in ['biology', 'bio']:
-                value = safe_get_marks(row, col_map, 'biology') or safe_get_marks(row, col_map, 'bio')
-            elif feature.lower() == 'english':
+            elif f in ['biology', 'bio']:
+                value = first_valid(safe_get_marks(row, col_map, 'biology'), safe_get_marks(row, col_map, 'bio'))
+            elif f == 'english':
                 value = safe_get_marks(row, col_map, 'english')
-            elif feature.lower() in ['computer', 'computer science', 'cs']:
-                value = safe_get_marks(row, col_map, 'computer') or safe_get_marks(row, col_map, 'computer science') or safe_get_marks(row, col_map, 'cs')
-            elif feature.lower() == 'commerce':
-                value = safe_get_marks(row, col_map, 'commerce') or safe_get_marks(row, col_map, 'business') or safe_get_marks(row, col_map, 'economics')
-            if np.isnan(value):
-                value = 50
+            elif f in ['computer', 'computer science', 'cs']:
+                value = first_valid(safe_get_marks(row, col_map, 'computer'), safe_get_marks(row, col_map, 'computer science'), safe_get_marks(row, col_map, 'cs'))
+            elif f == 'commerce':
+                value = first_valid(safe_get_marks(row, col_map, 'commerce'), safe_get_marks(row, col_map, 'business'), safe_get_marks(row, col_map, 'economics'))
+            else:
+                value = np.nan
+            if pd.isna(value):
+                value = 50.0
             feature_values.append(value)
-        prediction = model.predict([feature_values])[0]
-        probabilities = model.predict_proba([feature_values])[0]
-        confidence = max(probabilities)
+        # predict
+        prediction = None
+        confidence = 0.5
+        try:
+            prediction = model.predict([feature_values])[0]
+        except Exception:
+            prediction = None
+        try:
+            probs = model.predict_proba([feature_values])[0]
+            confidence = float(max(probs))
+        except Exception:
+            confidence = 0.5
         return prediction, confidence
     except Exception as e:
         st.sidebar.error(f"ML prediction error: {e}")
         return None, None
 
-# Simple PDF/export helpers (kept) - unchanged for brevity
-from io import BytesIO
+# -------------------- PDF/Export Helpers --------------------
 
 def simple_pdf_report(student_info, group_avgs, suggestions, reasons, ml_prediction=None):
     try:
@@ -295,12 +319,12 @@ def simple_pdf_report(student_info, group_avgs, suggestions, reasons, ml_predict
         y_pos -= 0.06
         ax.text(0.1, y_pos, 'Academic Performance:', fontsize=12, weight='bold')
         y_pos -= 0.04
-        for subject, score in group_avgs.items():
-            if not np.isnan(score):
+        for subject, score in (group_avgs or {}).items():
+            if not pd.isna(score):
                 grade = get_performance_grade(score)
                 ax.text(0.15, y_pos, f"{subject.replace('_', ' ')}: {score:.1f}% - {grade}", fontsize=9)
                 y_pos -= 0.03
-        y_pos -= 0.04
+        y_pos -= 0.02
         if ml_prediction and ml_prediction[0]:
             ax.text(0.1, y_pos, 'ML Prediction:', fontsize=12, weight='bold')
             y_pos -= 0.04
@@ -308,14 +332,14 @@ def simple_pdf_report(student_info, group_avgs, suggestions, reasons, ml_predict
             y_pos -= 0.06
         ax.text(0.1, y_pos, 'Recommended Career Paths:', fontsize=12, weight='bold')
         y_pos -= 0.04
-        for i, suggestion in enumerate(suggestions, 1):
+        for i, suggestion in enumerate(suggestions or [], 1):
             ax.text(0.15, y_pos, f"{i}. {suggestion}", fontsize=9)
             y_pos -= 0.03
         y_pos -= 0.04
         if reasons:
             ax.text(0.1, y_pos, 'Analysis Summary:', fontsize=12, weight='bold')
             y_pos -= 0.04
-            for reason in reasons[:5]:
+            for reason in reasons[:8]:
                 ax.text(0.15, y_pos, f"• {reason}", fontsize=8)
                 y_pos -= 0.025
         ax.text(0.5, 0.05, f"Generated by Career Stream Analyzer | {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}", fontsize=8, ha='center', style='italic')
@@ -328,21 +352,19 @@ def simple_pdf_report(student_info, group_avgs, suggestions, reasons, ml_predict
         st.error(f"Error generating PDF: {e}")
         return None
 
-# -------------------- Sidebar Configuration --------------------
+# -------------------- Sidebar config --------------------
 st.sidebar.header("🎓 Configuration")
 student_level = st.sidebar.radio(
-    "Select education level:", 
+    "Select education level:",
     ["10th Pass-out", "12th Pass-out"],
     help="Choose the appropriate level for analysis"
 )
 
 include_pdf = st.sidebar.checkbox("Enable PDF report generation", value=True)
 show_visualization = st.sidebar.checkbox("Show analysis charts", value=True)
-
-# NEW: Enable Aptitude module
 enable_aptitude = st.sidebar.checkbox("🧭 Enable Aptitude & Course Suggestion", value=True)
 
-# -------------------- Interest Quiz (existing) --------------------
+# -------------------- Interest Quiz --------------------
 st.markdown('---')
 st.header("🎯 Career Interest Assessment")
 quiz_questions = [
@@ -359,6 +381,7 @@ quiz_questions = [
 ]
 if 'selected_questions' not in st.session_state:
     st.session_state.selected_questions = random.sample(quiz_questions, 5)
+
 col1, col2 = st.columns([3, 1])
 with col1:
     with st.form("career_quiz_form"):
@@ -366,8 +389,8 @@ with col1:
         responses = {}
         for i, q in enumerate(st.session_state.selected_questions):
             responses[q["tag"]] = st.radio(
-                q["q"], 
-                ["Yes", "No", "Maybe"], 
+                q["q"],
+                ["Yes", "No", "Maybe"],
                 key=f"quiz_{i}",
                 horizontal=True
             )
@@ -375,7 +398,8 @@ with col1:
 with col2:
     if st.button("🔄 New Questions", use_container_width=True):
         st.session_state.selected_questions = random.sample(quiz_questions, 5)
-        st.rerun()
+        safe_rerun()
+
 quiz_detected_interests = []
 if submitted_quiz:
     interest_scores = {}
@@ -390,14 +414,15 @@ if submitted_quiz:
         st.success(f"✅ Detected interests: {', '.join(quiz_detected_interests).title()}")
     else:
         st.info("ℹ️ Complete the quiz to get personalized recommendations")
+
 interest_options = st.sidebar.multiselect(
-    '🎯 Select your interests:', 
-    ['coding', 'business', 'health', 'creative', 'data'], 
+    '🎯 Select your interests:',
+    ['coding', 'business', 'health', 'creative', 'data'],
     default=quiz_detected_interests,
     help="These will influence career recommendations"
 )
 
-# -------------------- NEW: Aptitude & Personality Quiz --------------------
+# -------------------- Aptitude Module --------------------
 STREAM_INFO = {
     'Science (PCM)': {
         'subjects': ['Mathematics', 'Physics', 'Chemistry'],
@@ -420,7 +445,6 @@ STREAM_INFO = {
         'sample_careers': ['Technician', 'Graphic Designer', 'Hospitality Manager']
     }
 }
-
 aptitude_questions = [
     {"id": "logical", "q": "I enjoy logical puzzles, problem-solving and analytical tasks."},
     {"id": "numerical", "q": "I feel confident solving numerical/math problems quickly."},
@@ -430,6 +454,33 @@ aptitude_questions = [
     {"id": "social", "q": "I prefer working with people and helping them directly."},
     {"id": "organize", "q": "I am good at organizing, planning and managing resources."},
 ]
+
+
+def map_aptitude_to_streams(profile):
+    scores = {
+        'Science (PCM)': 0,
+        'Science (PCB)': 0,
+        'Commerce': 0,
+        'Arts/Humanities': 0,
+        'Vocational/Skill-Based': 0
+    }
+    scores['Science (PCM)'] += profile.get('logical', 0) * 2
+    scores['Science (PCM)'] += profile.get('numerical', 0) * 2
+    scores['Science (PCM)'] += profile.get('practical', 0) * 0.5
+    scores['Science (PCB)'] += profile.get('social', 0) * 1.0
+    scores['Science (PCB)'] += profile.get('practical', 0) * 0.8
+    scores['Science (PCB)'] += profile.get('numerical', 0) * 0.5
+    scores['Commerce'] += profile.get('organize', 0) * 2
+    scores['Commerce'] += profile.get('numerical', 0) * 1.2
+    scores['Commerce'] += profile.get('verbal', 0) * 0.5
+    scores['Arts/Humanities'] += profile.get('verbal', 0) * 2
+    scores['Arts/Humanities'] += profile.get('creative', 0) * 1.5
+    scores['Arts/Humanities'] += profile.get('social', 0) * 0.8
+    scores['Vocational/Skill-Based'] += profile.get('practical', 0) * 2
+    scores['Vocational/Skill-Based'] += profile.get('creative', 0) * 0.6
+    scores['Vocational/Skill-Based'] += profile.get('organize', 0) * 0.4
+    return scores
+
 
 def render_aptitude_quiz():
     st.markdown('---')
@@ -444,30 +495,23 @@ def render_aptitude_quiz():
         profile = {k: v for k, v in answers.items()}
         st.session_state['aptitude_profile'] = profile
         st.success('✅ Aptitude quiz completed — see suggestions below')
-
-        # Map to streams
         stream_scores = map_aptitude_to_streams(profile)
-        stream_df = pd.DataFrame([stream_scores]).T.reset_index()
-        stream_df.columns = ['Stream', 'Score']
+        stream_df = pd.DataFrame(list(stream_scores.items()), columns=['Stream', 'Score'])
         stream_df['Score_pct'] = (stream_df['Score'] / (4 * len(aptitude_questions)) * 100).round(1)
         stream_df = stream_df.sort_values('Score_pct', ascending=False)
         st.subheader('🔔 Recommended Streams (based on aptitude)')
         st.dataframe(stream_df, use_container_width=True)
-
         top_streams = stream_df.head(3)['Stream'].tolist()
         suggestions = []
         reasons = []
         for s in top_streams:
             suggestions.append(s)
             reasons.append(f"High aptitude fit: {s} ({stream_df[stream_df['Stream']==s]['Score_pct'].values[0]}%)")
-
         st.markdown('**Suggested subjects for top streams:**')
         for s in top_streams:
             info = STREAM_INFO.get(s, {})
             st.write(f"- **{s}** → Subjects: {', '.join(info.get('subjects', []))}")
             st.write(f"  Sample careers: {', '.join(info.get('sample_careers', []))}")
-
-        # Save to session as detected interests too (helps integrate with existing recommendations)
         derived_interests = []
         if stream_scores.get('Science (PCM)', 0) > stream_scores.get('Science (PCB)', 0) and stream_scores.get('Science (PCM)', 0) > stream_scores.get('Commerce', 0):
             derived_interests.append('coding')
@@ -475,66 +519,33 @@ def render_aptitude_quiz():
             derived_interests.append('health')
         if stream_scores.get('Commerce', 0) > 0:
             derived_interests.append('business')
-        if 'aptitude_detected_interests' not in st.session_state:
-            st.session_state['aptitude_detected_interests'] = derived_interests
-        else:
-            st.session_state['aptitude_detected_interests'] = list(set(st.session_state['aptitude_detected_interests'] + derived_interests))
+        st.session_state['aptitude_detected_interests'] = list(set(st.session_state.get('aptitude_detected_interests', []) + derived_interests))
 
-def map_aptitude_to_streams(profile):
-    # Simple weighted mapping
-    scores = {
-        'Science (PCM)': 0,
-        'Science (PCB)': 0,
-        'Commerce': 0,
-        'Arts/Humanities': 0,
-        'Vocational/Skill-Based': 0
-    }
-    # Logical & numerical -> PCM/CS
-    scores['Science (PCM)'] += profile.get('logical', 0) * 2
-    scores['Science (PCM)'] += profile.get('numerical', 0) * 2
-    scores['Science (PCM)'] += profile.get('practical', 0) * 0.5
-    # PCB -> biology/health
-    scores['Science (PCB)'] += profile.get('social', 0) * 1.0
-    scores['Science (PCB)'] += profile.get('practical', 0) * 0.8
-    scores['Science (PCB)'] += profile.get('numerical', 0) * 0.5
-    # Commerce
-    scores['Commerce'] += profile.get('organize', 0) * 2
-    scores['Commerce'] += profile.get('numerical', 0) * 1.2
-    scores['Commerce'] += profile.get('verbal', 0) * 0.5
-    # Arts/humanities
-    scores['Arts/Humanities'] += profile.get('verbal', 0) * 2
-    scores['Arts/Humanities'] += profile.get('creative', 0) * 1.5
-    scores['Arts/Humanities'] += profile.get('social', 0) * 0.8
-    # Vocational
-    scores['Vocational/Skill-Based'] += profile.get('practical', 0) * 2
-    scores['Vocational/Skill-Based'] += profile.get('creative', 0) * 0.6
-    scores['Vocational/Skill-Based'] += profile.get('organize', 0) * 0.4
-    return scores
 
-# -------------------- File Upload Section (existing) --------------------
+if enable_aptitude:
+    render_aptitude_quiz()
+
+# -------------------- Upload & Parsing --------------------
 st.markdown('---')
 st.header("📁 Upload Student Data")
 
-import pdfplumber
-import re
 
-# OCR-style extractor (kept)
 def extract_marks_from_text(text):
     subject_patterns = {
-        'Mathematics': r'(?:math|mathematics|maths)\s*:?\ns*(\d+(?:\.\d+)?)',
-        'Physics': r'(?:physics|phy)\s*:?\ns*(\d+(?:\.\d+)?)',
-        'Chemistry': r'(?:chemistry|chem)\s*:?\ns*(\d+(?:\.\d+)?)',
-        'Biology': r'(?:biology|bio)\s*:?\ns*(\d+(?:\.\d+)?)',
-        'English': r'(?:english|eng)\s*:?\ns*(\d+(?:\.\d+)?)',
-        'Hindi': r'(?:hindi|hin)\s*:?\ns*(\d+(?:\.\d+)?)',
-        'Computer': r'(?:computer|comp|cs|computer science)\s*:?\ns*(\d+(?:\.\d+)?)',
-        'Social Science': r'(?:social science|social|sst)\s*:?\ns*(\d+(?:\.\d+)?)',
-        'Accountancy': r'(?:accounts|accountancy|acc)\s*:?\ns*(\d+(?:\.\d+)?)',
-        'Business Studies': r'(?:business studies|business|bs)\s*:?\ns*(\d+(?:\.\d+)?)',
-        'Economics': r'(?:economics|eco)\s*:?\ns*(\d+(?:\.\d+)?)',
-        'History': r'(?:history|hist)\s*:?\ns*(\d+(?:\.\d+)?)',
-        'Geography': r'(?:geography|geo)\s*:?\ns*(\d+(?:\.\d+)?)',
-        'Political Science': r'(?:political science|pol science|civics)\s*:?\ns*(\d+(?:\.\d+)?)',
+        'Mathematics': r'(?:math|mathematics|maths)\s*[:\-]?\s*(\d+(?:\.\d+)?)',
+        'Physics': r'(?:physics|phy)\s*[:\-]?\s*(\d+(?:\.\d+)?)',
+        'Chemistry': r'(?:chemistry|chem)\s*[:\-]?\s*(\d+(?:\.\d+)?)',
+        'Biology': r'(?:biology|bio)\s*[:\-]?\s*(\d+(?:\.\d+)?)',
+        'English': r'(?:english|eng)\s*[:\-]?\s*(\d+(?:\.\d+)?)',
+        'Hindi': r'(?:hindi|hin)\s*[:\-]?\s*(\d+(?:\.\d+)?)',
+        'Computer': r'(?:computer|comp|cs|computer science)\s*[:\-]?\s*(\d+(?:\.\d+)?)',
+        'Social Science': r'(?:social science|social|sst)\s*[:\-]?\s*(\d+(?:\.\d+)?)',
+        'Accountancy': r'(?:accounts|accountancy|acc)\s*[:\-]?\s*(\d+(?:\.\d+)?)',
+        'Business Studies': r'(?:business studies|business|bs)\s*[:\-]?\s*(\d+(?:\.\d+)?)',
+        'Economics': r'(?:economics|eco)\s*[:\-]?\s*(\d+(?:\.\d+)?)',
+        'History': r'(?:history|hist)\s*[:\-]?\s*(\d+(?:\.\d+)?)',
+        'Geography': r'(?:geography|geo)\s*[:\-]?\s*(\d+(?:\.\d+)?)',
+        'Political Science': r'(?:political science|pol science|civics)\s*[:\-]?\s*(\d+(?:\.\d+)?)',
     }
     extracted_data = {}
     text_lower = text.lower()
@@ -547,13 +558,13 @@ def extract_marks_from_text(text):
                     extracted_data[subject] = marks
             except:
                 pass
-    alt_pattern = r'([A-Za-z\s]+?)\s*[:|-]?\s*(\d+(?:\.\d+)?)\s*(?:/\s*\d+)?'
+    alt_pattern = r'([A-Za-z\s]+?)\s*[:\-]?\s*(\d+(?:\.\d+)?)\s*(?:/\s*\d+)?'
     matches = re.findall(alt_pattern, text, re.MULTILINE)
     for match in matches:
         subject_text = match[0].strip().lower()
         marks_text = match[1]
         for std_subject in subject_patterns.keys():
-            if std_subject.lower().split()[0] in subject_text:
+            if std_subject.split()[0].lower() in subject_text:
                 try:
                     marks = float(marks_text)
                     if 0 <= marks <= 100 and std_subject not in extracted_data:
@@ -561,6 +572,7 @@ def extract_marks_from_text(text):
                 except:
                     pass
     return extracted_data
+
 
 def create_table_from_text(text):
     extracted = extract_marks_from_text(text)
@@ -570,23 +582,25 @@ def create_table_from_text(text):
 
 st.subheader("📑 Upload Your Marksheet")
 uploaded_file = st.file_uploader(
-    "Upload marksheet (CSV/XLSX/PDF)", 
+    "Upload marksheet (CSV/XLSX/PDF)",
     type=['csv', 'xlsx', 'pdf'],
     help="Upload marksheet in CSV, Excel or PDF format"
 )
+
 
 df_list = []
 
 if uploaded_file is not None:
     try:
-        if uploaded_file.name.endswith('.csv'):
+        name_lower = uploaded_file.name.lower()
+        if name_lower.endswith('.csv'):
             df = pd.read_csv(uploaded_file)
-        elif uploaded_file.name.endswith('.xlsx'):
+        elif name_lower.endswith('.xlsx'):
             df = pd.read_excel(uploaded_file, engine="openpyxl")
-        elif uploaded_file.name.endswith('.pdf'):
+        elif name_lower.endswith('.pdf'):
+            all_text = ""
+            tables_found = []
             with pdfplumber.open(uploaded_file) as pdf:
-                all_text = ""
-                tables_found = []
                 for page_num, page in enumerate(pdf.pages):
                     page_text = page.extract_text()
                     if page_text:
@@ -622,8 +636,8 @@ if uploaded_file is not None:
             if st.checkbox("🔍 Show column details"):
                 col_info = pd.DataFrame({
                     'Column': df.columns,
-                    'Data Type': df.dtypes,
-                    'Non-null Count': df.count(),
+                    'Data Type': df.dtypes.astype(str),
+                    'Non-null Count': df.count().values,
                     'Sample Value': [df[col].iloc[0] if len(df) > 0 else 'N/A' for col in df.columns]
                 })
                 st.dataframe(col_info)
@@ -631,7 +645,7 @@ if uploaded_file is not None:
     except Exception as e:
         st.error(f"❌ Error reading file: {e}")
 
-# -------------------- Manual Entry Section (kept) --------------------
+# -------------------- Manual Entry --------------------
 st.markdown('---')
 st.header("✏️ Manual Student Entry")
 with st.form("manual_entry_form"):
@@ -643,11 +657,12 @@ with st.form("manual_entry_form"):
     subjects_per_row = 4
     subject_cols = st.columns(subjects_per_row)
     marks = {}
-    for i, subject in enumerate(COMMON_SUBJECTS[:12]):
+    manual_subjects = ['Mathematics', 'Physics', 'Chemistry', 'Biology', 'English', 'Computer', 'Accounts', 'Business Studies', 'Economics', 'Social Science', 'Hindi', 'History']
+    for i, subject in enumerate(manual_subjects):
         col_idx = i % subjects_per_row
         with subject_cols[col_idx]:
             marks[subject] = st.number_input(
-                f"📖 {subject.title()}", 
+                f"📖 {subject}", 
                 min_value=0.0, 
                 max_value=100.0, 
                 value=0.0,
@@ -656,29 +671,32 @@ with st.form("manual_entry_form"):
             )
     submitted_manual = st.form_submit_button("➕ Add Student", use_container_width=True)
 
-if submitted_manual and name.strip():
-    df_manual = pd.DataFrame([{**{'Name': name, 'Roll': roll}, **marks}])
-    df_list.append(df_manual)
-    st.success(f"✅ Added student: {name}")
-elif submitted_manual and not name.strip():
-    st.warning("⚠️ Please enter student name")
+if submitted_manual:
+    if not name.strip():
+        st.warning("⚠️ Please enter student name")
+    else:
+        df_manual = pd.DataFrame([{**{'Name': name, 'Roll': roll}, **marks}])
+        df_list.append(df_manual)
+        st.success(f"✅ Added student: {name}")
 
-# -------------------- Analysis Section (kept) with integration of aptitude data --------------------
+# -------------------- Analysis --------------------
 if df_list:
     st.markdown('---')
     st.header("📊 Career Analysis Results")
-    full_df = pd.concat(df_list, ignore_index=True)
+    full_df = pd.concat(df_list, ignore_index=True).reset_index(drop=True)
     col_map = detect_subjects(full_df.columns)
     if col_map:
         with st.expander("🔍 Detected Subjects"):
             st.json(col_map)
+
     results = []
-    progress_bar = st.progress(0)
+    progress_bar = st.progress(0.0)
     status_text = st.empty()
+    total = len(full_df)
     for idx, row in full_df.iterrows():
-        progress = (idx + 1) / len(full_df)
+        progress = (idx + 1) / total
         progress_bar.progress(progress)
-        status_text.text(f'Analyzing student {idx + 1} of {len(full_df)}...')
+        status_text.text(f'Analyzing student {idx + 1} of {total}...')
         name = row.get('Name', f'Student_{idx + 1}')
         roll = row.get('Roll', '')
         if student_level == "12th Pass-out":
@@ -686,13 +704,12 @@ if df_list:
         else:
             group_avgs = compute_group_averages_10th(row, col_map)
         ml_prediction = get_ml_prediction(row, col_map)
-        # Include aptitude-detected interests if available
-        combined_interests = list(interest_options)
+        combined_interests = list(interest_options or [])
         if 'aptitude_detected_interests' in st.session_state:
-            combined_interests = list(set(combined_interests + st.session_state['aptitude_detected_interests']))
+            combined_interests = list(set(combined_interests + st.session_state.get('aptitude_detected_interests', [])))
         suggestions, reasons = rule_based_suggestion(
-            group_avgs, 
-            interests=combined_interests, 
+            group_avgs,
+            interests=combined_interests,
             level='12th' if student_level == "12th Pass-out" else '10th'
         )
         result = {
@@ -710,17 +727,20 @@ if df_list:
     status_text.empty()
     results_df = pd.DataFrame(results)
     st.success(f"✅ Analysis complete! Processed {len(results_df)} students.")
+
     col1, col2, col3 = st.columns(3)
     with col1:
         st.metric("Total Students", len(results_df))
     with col2:
-        avg_score = results_df.select_dtypes(include=[np.number]).mean().mean()
-        st.metric("Average Score", f"{avg_score:.1f}%" if not np.isnan(avg_score) else "N/A")
+        numeric_cols = results_df.select_dtypes(include=[np.number]).columns
+        avg_score = results_df[numeric_cols].mean(axis=1).mean() if len(numeric_cols) else np.nan
+        st.metric("Average Score", f"{avg_score:.1f}%" if not pd.isna(avg_score) else "N/A")
     with col3:
         unique_suggestions = set()
         for suggestions in results_df['Suggestions']:
             unique_suggestions.update([s.strip() for s in str(suggestions).split(';')])
-        st.metric("Career Options", len(unique_suggestions))
+        st.metric("Career Options", len([s for s in unique_suggestions if s]))
+
     st.subheader("📋 Detailed Results")
     with st.expander("🔧 Filter Results"):
         filter_col1, filter_col2 = st.columns(2)
@@ -729,9 +749,10 @@ if df_list:
         with filter_col2:
             selected_careers = st.multiselect(
                 "Filter by Career Suggestions",
-                options=list(unique_suggestions),
+                options=sorted([s for s in unique_suggestions if s]),
                 default=[]
             )
+
     filtered_df = results_df.copy()
     numeric_cols = filtered_df.select_dtypes(include=[np.number]).columns
     if len(numeric_cols) > 0:
@@ -740,22 +761,15 @@ if df_list:
     if selected_careers:
         mask = filtered_df['Suggestions'].str.contains('|'.join(selected_careers), na=False)
         filtered_df = filtered_df[mask]
-    st.dataframe(
-        filtered_df, 
-        height=400, 
-        use_container_width=True,
-        column_config={
-            "Name": st.column_config.TextColumn("Name", width="medium"),
-            "Suggestions": st.column_config.TextColumn("Career Suggestions", width="large"),
-            "ML_Prediction": st.column_config.TextColumn("ML Prediction", width="medium") if 'ML_Prediction' in filtered_df.columns else None
-        }
-    )
-    # Visualization (kept simple)
+
+    st.dataframe(filtered_df, height=400, use_container_width=True)
+
+    # Visualization
     if show_visualization and not filtered_df.empty:
         st.subheader("📈 Analysis Visualization")
         try:
             fig, ax = plt.subplots(figsize=(8, 4))
-            numeric_cols = [col for col in filtered_df.columns if 'avg' in col.lower() and filtered_df[col].dtype in ['float64', 'int64']]
+            numeric_cols = [col for col in filtered_df.columns if 'avg' in col.lower() and filtered_df[col].dtype in [np.float64, np.int64]]
             if numeric_cols:
                 avg_scores = filtered_df[numeric_cols].mean()
                 ax.bar(range(len(avg_scores)), avg_scores.values)
@@ -766,7 +780,8 @@ if df_list:
             plt.close()
         except Exception as e:
             st.error(f"Error creating visualization: {e}")
-    # Download options (kept)
+
+    # Download Excel / CSV
     st.subheader("💾 Download Results")
     col1, col2 = st.columns(2)
     with col1:
@@ -795,32 +810,30 @@ if df_list:
             mime='text/csv',
             use_container_width=True
         )
-    # PDF generation (kept)
+
+    # Individual PDF generation
     if include_pdf and not filtered_df.empty:
         st.subheader("📑 Individual PDF Reports")
         col1, col2 = st.columns([2, 1])
         with col1:
             selected_student = st.selectbox(
                 "Select student for PDF report:",
-                options=range(len(filtered_df)),
+                options=list(range(len(filtered_df))),
                 format_func=lambda x: f"{filtered_df.iloc[x]['Name']} (Row {x+1})"
             )
         with col2:
             if st.button("📋 Generate PDF Report", use_container_width=True):
                 try:
                     student_row = filtered_df.iloc[selected_student]
-                    student_info = {
-                        'Name': student_row['Name'],
-                        'Roll': student_row['Roll']
-                    }
+                    student_info = {'Name': student_row['Name'], 'Roll': student_row.get('Roll', '')}
                     feature_cols = [col for col in filtered_df.columns if 'avg' in col.lower()]
                     group_avgs = {col: student_row[col] for col in feature_cols}
                     suggestions = str(student_row['Suggestions']).split(';') if pd.notna(student_row['Suggestions']) else []
                     reasons = str(student_row['Reasons']).split(';') if pd.notna(student_row['Reasons']) else []
                     ml_pred = None
                     if 'ML_Prediction' in student_row and pd.notna(student_row['ML_Prediction']):
-                        confidence = student_row.get('ML_Confidence', '0.50')
-                        ml_pred = (student_row['ML_Prediction'], float(confidence))
+                        confidence = float(student_row.get('ML_Confidence', 0.5))
+                        ml_pred = (student_row['ML_Prediction'], confidence)
                     pdf_bytes = simple_pdf_report(student_info, group_avgs, suggestions, reasons, ml_pred)
                     if pdf_bytes:
                         st.download_button(
@@ -835,40 +848,37 @@ if df_list:
                         st.error("❌ Failed to generate PDF report")
                 except Exception as e:
                     st.error(f"❌ Error generating PDF: {str(e)}")
-    # Batch PDF generation (kept)
+
+    # Batch PDF generation
     if include_pdf and len(filtered_df) > 1:
         st.markdown("---")
         if st.button("📚 Generate PDF Reports for All Students", use_container_width=True):
-            with st.spinner("Generating PDF reports for all students..."):
-                try:
-                    import zipfile
-                    zip_buffer = BytesIO()
-                    with zipfile.ZipFile(zip_buffer, 'w', zipfile.ZIP_DEFLATED) as zip_file:
-                        for idx, row in filtered_df.iterrows():
-                            student_info = {'Name': row['Name'], 'Roll': row['Roll']}
-                            feature_cols = [col for col in filtered_df.columns if 'avg' in col.lower()]
-                            group_avgs = {col: row[col] for col in feature_cols}
-                            suggestions = str(row['Suggestions']).split(';') if pd.notna(row['Suggestions']) else []
-                            reasons = str(row['Reasons']).split(';') if pd.notna(row['Reasons']) else []
-                            ml_pred = None
-                            if 'ML_Prediction' in row and pd.notna(row['ML_Prediction']):
-                                confidence = row.get('ML_Confidence', '0.50')
-                                ml_pred = (row['ML_Prediction'], float(confidence))
-                            pdf_bytes = simple_pdf_report(student_info, group_avgs, suggestions, reasons, ml_pred)
-                            if pdf_bytes:
-                                filename = f"career_report_{student_info['Name'].replace(' ', '_').replace('/', '_')}.pdf"
-                                zip_file.writestr(filename, pdf_bytes)
-                    zip_buffer.seek(0)
-                    st.download_button(
-                        label="📦 Download All PDF Reports (ZIP)",
-                        data=zip_buffer.getvalue(),
-                        file_name=f"all_career_reports_{now}.zip",
-                        mime="application/zip",
-                        use_container_width=True
-                    )
-                    st.success(f"✅ Generated {len(filtered_df)} PDF reports successfully!")
-                except Exception as e:
-                    st.error(f"❌ Error generating batch PDFs: {str(e)}")
+            zip_buffer = BytesIO()
+            with zipfile.ZipFile(zip_buffer, 'w', zipfile.ZIP_DEFLATED) as zf:
+                for idx, row in filtered_df.iterrows():
+                    student_info = {'Name': row['Name'], 'Roll': row.get('Roll', '')}
+                    feature_cols = [col for col in filtered_df.columns if 'avg' in col.lower()]
+                    group_avgs = {col: row[col] for col in feature_cols}
+                    suggestions = str(row['Suggestions']).split(';') if pd.notna(row['Suggestions']) else []
+                    reasons = str(row['Reasons']).split(';') if pd.notna(row['Reasons']) else []
+                    ml_pred = None
+                    if 'ML_Prediction' in row and pd.notna(row['ML_Prediction']):
+                        confidence = float(row.get('ML_Confidence', 0.5))
+                        ml_pred = (row['ML_Prediction'], confidence)
+                    pdf_bytes = simple_pdf_report(student_info, group_avgs, suggestions, reasons, ml_pred)
+                    if pdf_bytes:
+                        filename = f"career_report_{student_info['Name'].replace(' ', '_').replace('/', '_')}.pdf"
+                        zf.writestr(filename, pdf_bytes)
+            zip_buffer.seek(0)
+            st.download_button(
+                label="📦 Download All PDF Reports (ZIP)",
+                data=zip_buffer.getvalue(),
+                file_name=f"all_career_reports_{now}.zip",
+                mime="application/zip",
+                use_container_width=True
+            )
+            st.success(f"✅ Generated {len(filtered_df)} PDF reports successfully!")
+
     st.session_state.analysis_done = True
 
 else:
@@ -915,8 +925,6 @@ if selected_compare:
     st.write('- Use the aptitude quiz results (above) to pick streams where aptitude % is higher.')
 
 # -------------------- Course-to-Career Path Mapping (NEW) --------------------
-
-# Detailed mapping from undergraduate courses to career paths, sectors, exams and higher-education options
 COURSE_INFO = {
     'B.A. (Bachelor of Arts)': {
         'common_specializations': ['History', 'Political Science', 'English', 'Psychology', 'Sociology', 'Geography'],
@@ -968,7 +976,7 @@ COURSE_INFO = {
     }
 }
 
-# Utility: convert course info to table rows
+
 def course_info_to_rows(course_keys):
     rows = []
     for k in course_keys:
@@ -1009,7 +1017,6 @@ if selected_courses:
         sector_counts.columns = ['Sector', 'Count']
 
         st.subheader('📊 Sector Distribution (across selected courses)')
-        # Simple bar chart
         try:
             fig, ax = plt.subplots(figsize=(8, 4))
             ax.bar(range(len(sector_counts)), sector_counts['Count'].values)
@@ -1023,7 +1030,6 @@ if selected_courses:
         except Exception as e:
             st.error(f'Error rendering sector chart: {e}')
 
-    # Show combined list of government exams and private job options grouped
     st.subheader('🏛️ Government Exams & 🎯 Private Job Options (aggregated)')
     aggregated_exams = set()
     aggregated_jobs = set()
@@ -1054,7 +1060,6 @@ else:
     st.info('Select courses above to see detailed mappings and charts.')
 
 # -------------------- Nearby Government Colleges Directory (NEW) --------------------
-
 st.markdown('---')
 st.header('🏫 Nearby Government Colleges Directory')
 st.write('Location-based listing of government colleges. Enter a city/district or use coordinates to find nearby government-run colleges and view summary information (programs, eligibility, cut-offs if available, medium of instruction, facilities).')
@@ -1067,9 +1072,6 @@ with st.expander('🔎 College Search Options (expand)'):
     google_api_key = ''
     if use_google:
         google_api_key = st.text_input('Google Places API Key', type='password')
-
-# Helper: simple OSM geocode using Nominatim
-import requests
 
 @st.cache_resource
 def geocode_place_osm(place):
@@ -1085,12 +1087,10 @@ def geocode_place_osm(place):
         return None
     return None
 
-# Helper: Overpass API query for colleges
 @st.cache_data
 def query_overpass_colleges(lat, lon, radius_km=20):
     try:
         radius_m = int(radius_km * 1000)
-        # Query for nodes/ways/relations tagged as college/university/education and with government operator tag if possible
         overpass_url = 'https://overpass-api.de/api/interpreter'
         query = f"""
         [out:json][timeout:25];
@@ -1106,7 +1106,7 @@ def query_overpass_colleges(lat, lon, radius_km=20):
     except Exception as e:
         return None
 
-# Parse Overpass results into DataFrame
+
 def parse_overpass_results(osm_json):
     if not osm_json or 'elements' not in osm_json:
         return pd.DataFrame()
@@ -1114,7 +1114,6 @@ def parse_overpass_results(osm_json):
     for el in osm_json['elements']:
         tags = el.get('tags', {})
         name = tags.get('name') or tags.get('official_name') or 'Unknown'
-        # coordinates
         if el.get('type') == 'node':
             lat = el.get('lat')
             lon = el.get('lon')
@@ -1124,20 +1123,16 @@ def parse_overpass_results(osm_json):
             lon = center.get('lon')
         operator = tags.get('operator', '')
         operator_type = tags.get('operator:type', '')
-        # Determine if likely government-run
         government_flag = False
         govt_keywords = ['government', 'govt', 'state', 'central', 'municipal']
         combined = ' '.join([str(operator), str(tags.get('name', '')), str(operator_type)]).lower()
         if any(k in combined for k in govt_keywords):
             government_flag = True
-        # Facilities & tags heuristics
         facilities = []
         for f in ['library', 'internet_access', 'wifi', 'hostel', 'laboratory', 'lab']:
             if tags.get(f) or f in tags:
                 facilities.append(f)
-        # Medium heuristics
         medium = tags.get('language') or tags.get('instruction') or ''
-        # Degree/program info not usually in OSM — leave blank for manual fill
         rows.append({
             'Name': name,
             'Address': tags.get('addr:full') or tags.get('addr:street') or tags.get('operator:address') or '',
@@ -1151,10 +1146,8 @@ def parse_overpass_results(osm_json):
             'Raw_Tags': tags
         })
     df = pd.DataFrame(rows)
-    # Try to filter to likely government institutions (but keep option to show all)
     return df
 
-# If user provided a place and clicked search
 if st.button('🔍 Find Nearby Government Colleges'):
     if not search_place and not use_google:
         st.warning('Please enter a place to search (or enable Google Places with API key).')
@@ -1165,7 +1158,7 @@ if st.button('🔍 Find Nearby Government Colleges'):
             if not coords:
                 st.error('Could not geocode the place via OpenStreetMap. Try a more specific name (city, district) or use Google Places.')
         else:
-            coords = geocode_place_osm(search_place)  # fallback geocode
+            coords = geocode_place_osm(search_place)
         if coords:
             lat, lon, display = coords
             st.success(f'🔎 Searching near: {display} (lat: {lat:.4f}, lon: {lon:.4f})')
@@ -1179,7 +1172,6 @@ if st.button('🔍 Find Nearby Government Colleges'):
                 if found_df.empty:
                     st.info('No nearby colleges detected by OSM. You can try increasing radius or use Google Places.')
                 else:
-                    # Try to filter government-like names/operators
                     gov_df = found_df[found_df['Likely_Government'] == True]
                     if gov_df.empty:
                         st.warning('No explicit government-tagged colleges found. Showing all nearby educational institutions — inspect Operator column to identify government ones.')
@@ -1187,20 +1179,17 @@ if st.button('🔍 Find Nearby Government Colleges'):
                     else:
                         display_df = gov_df
 
-                    # Map view and table
                     st.subheader('🗺️ Map of detected institutions')
                     map_df = display_df[['Lat', 'Lon', 'Name']].dropna()
                     if not map_df.empty:
                         st.map(map_df.rename(columns={'Lat': 'lat', 'Lon': 'lon'}))
 
                     st.subheader('📋 Detected Institutions')
-                    # Add editable columns for Degree Programs, Cut-offs, Eligibility, Facilities (manual)
                     editable_cols = ['Suggested_Degree_Programs', 'Approx_Cutoff', 'Eligibility', 'Medium_of_Instruction_Detected', 'Facilities_Notes']
                     for c in editable_cols:
                         if c not in display_df.columns:
                             display_df[c] = ''
 
-                    # Show table and allow user to expand each row to edit details
                     st.dataframe(display_df.drop(columns=['Raw_Tags']), use_container_width=True)
 
                     st.subheader('✏️ Edit / Add details for a college')
@@ -1224,13 +1213,10 @@ if st.button('🔍 Find Nearby Government Colleges'):
                             display_df.at[selected_idx,'Facilities_Notes'] = facilities_notes
                             st.success('✅ Details saved locally in this session. Use download to export.')
 
-                    # Download option
                     final_csv = display_df.to_csv(index=False).encode('utf-8')
                     st.download_button('⬇️ Download colleges (CSV)', data=final_csv, file_name=f'nearby_colleges_{now}.csv', mime='text/csv')
 
-# Note: Google Places integration or scraping for cutoffs would require APIs or web scraping and is left as an optional enhancement.
-
-# -------------------- Footer & Help (kept) --------------------
+# -------------------- Footer & Help --------------------
 st.markdown('---')
 col1, col2, col3 = st.columns(3)
 with col1:
@@ -1274,7 +1260,7 @@ with st.expander("❓ Help & FAQ"):
 if st.sidebar.checkbox("🔧 Debug Mode", value=False):
     with st.expander("🔍 Debug Information"):
         st.write("**Session State:**")
-        debug_state = {k: v for k, v in st.session_state.items() if k != 'selected_questions'}
+        debug_state = {k: (v if k != 'selected_questions' else 'hidden') for k, v in st.session_state.items()}
         st.json(debug_state)
         st.write("**Model Info:**")
         if model_loaded:

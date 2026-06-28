@@ -2,17 +2,19 @@
   "version": 2,
   "builds": [
     {
-      "src": "server.py",
-      "use": "@vercel/python"
+      "src": "Dockerfile",
+      "use": "@vercel/docker"
     }
   ],
   "routes": [
     {
       "src": "/(.*)",
-      "dest": "server.py"
+      "dest": "/"
     }
   ],
   "env": {
-    "PORT": "8080"
+    "MODEL_PATH": "trained_career_model.pkl",
+    "ALLOW_MODEL_DOWNLOAD": "false",
+    "RETRAIN_SECRET": ""
   }
 }
